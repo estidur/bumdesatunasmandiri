@@ -1,0 +1,726 @@
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { 
+  Droplets, 
+  Users, 
+  ClipboardList, 
+  LayoutDashboard, 
+  Plus, 
+  Search, 
+  TrendingUp, 
+  AlertCircle,
+  CheckCircle2,
+  Building2,
+  LogOut,
+  QrCode,
+  Camera,
+  X,
+  Printer,
+  Settings2,
+  UserPlus,
+  BarChart3,
+  LineChart,
+  HardHat,
+  ChevronRight,
+  Calendar,
+  Wallet
+} from 'lucide-react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getAuth, 
+  signInAnonymously, 
+  signInWithCustomToken,
+  onAuthStateChanged
+} from 'firebase/auth';
+import { 
+  getFirestore, 
+  collection, 
+  doc, 
+  addDoc, 
+  updateDoc, 
+  onSnapshot,
+  setDoc,
+  getDoc,
+  deleteDoc,
+  query,
+  where
+} from 'firebase/firestore';
+import {
+  Chart as ChartJS,
+  CategoryScale,
+  LinearScale,
+  PointElement,
+  LineElement,
+  BarElement,
+  Title as ChartTitle,
+  Tooltip,
+  Legend,
+  Filler
+} from 'chart.js';
+import { Line, Bar } from 'react-chartjs-2';
+
+// Register ChartJS
+ChartJS.register(
+  CategoryScale,
+  LinearScale,
+  PointElement,
+  LineElement,
+  BarElement,
+  ChartTitle,
+  Tooltip,
+  Legend,
+  Filler
+);
+
+// --- Firebase Configuration ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'water-billing-pro-001';
+
+// --- Accounts ---
+const ACCOUNTS = {
+  admin: { username: 'admin', password: '12345', role: 'ADMIN', name: 'Admin BUMDesa' },
+  petugas1: { username: 'petugas1', password: '1234', role: 'PETUGAS', name: 'Petugas Lapangan 1' },
+  petugas2: { username: 'petugas2', password: '1234', role: 'PETUGAS', name: 'Petugas Lapangan 2' }
+};
+
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [appUser, setAppUser] = useState(null);
+  const [activeTab, setActiveTab] = useState('dashboard');
+  const [pelanggan, setPelanggan] = useState([]);
+  const [tagihan, setTagihan] = useState([]);
+  const [tarifLevels, setTarifLevels] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  // Form & UI States
+  const [searchQuery, setSearchQuery] = useState('');
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [modalType, setModalType] = useState(''); 
+  const [loginError, setLoginError] = useState('');
+  
+  // Scanner & QR States
+  const [isScanning, setIsScanning] = useState(false);
+  const [selectedPelangganId, setSelectedPelangganId] = useState('');
+  const [meterLalu, setMeterLalu] = useState(0);
+  const scannerRef = useRef(null);
+
+  // --- Auth & Script Initialization ---
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (err) {
+        console.error("Auth initialization failed");
+      }
+    };
+    initAuth();
+    
+    const unsubscribe = onAuthStateChanged(auth, (u) => setUser(u));
+    
+    const savedUser = localStorage.getItem('pam_user');
+    if (savedUser) {
+      setAppUser(JSON.parse(savedUser));
+    }
+
+    // Load Scripts
+    const loadScript = (src) => {
+      return new Promise((resolve) => {
+        if (document.querySelector(`script[src="${src}"]`)) return resolve();
+        const s = document.createElement('script');
+        s.src = src;
+        s.async = true;
+        s.onload = () => resolve();
+        document.body.appendChild(s);
+      });
+    };
+
+    Promise.all([
+      loadScript("https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"),
+      loadScript("https://unpkg.com/html5-qrcode")
+    ]);
+
+    return () => unsubscribe();
+  }, []);
+
+  // --- Firestore Sync ---
+  useEffect(() => {
+    if (!user || !appUser) return;
+
+    const pelangganCol = collection(db, 'artifacts', appId, 'public', 'data', 'pelanggan');
+    const tagihanCol = collection(db, 'artifacts', appId, 'public', 'data', 'tagihan');
+    const settingsCol = collection(db, 'artifacts', appId, 'public', 'data', 'settings');
+
+    const unsubP = onSnapshot(pelangganCol, 
+      (snap) => setPelanggan(snap.docs.map(d => ({ id: d.id, ...d.data() }))),
+      (err) => console.error("Pelanggan error:", err)
+    );
+    
+    const unsubT = onSnapshot(tagihanCol, 
+      (snap) => setTagihan(snap.docs.map(d => ({ id: d.id, ...d.data() }))),
+      (err) => console.error("Tagihan error:", err)
+    );
+    
+    const unsubS = onSnapshot(settingsCol, (snap) => {
+      if (snap.empty) {
+        const defaults = [
+          { id: 'sosial', label: 'Sosial', base: 2000, perKubik: 1500, denda: 5000 },
+          { id: 'rumah_tangga', label: 'Rumah Tangga', base: 5000, perKubik: 3500, denda: 10000 },
+          { id: 'industri', label: 'Industri/Bisnis', base: 15000, perKubik: 6000, denda: 25000 }
+        ];
+        defaults.forEach(d => setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'settings', d.id), d));
+      } else {
+        setTarifLevels(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+      }
+      setLoading(false);
+    }, (err) => console.error("Settings error:", err));
+
+    return () => { unsubP(); unsubT(); unsubS(); };
+  }, [user, appUser]);
+
+  // --- Handlers ---
+  const handleLogin = (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const username = fd.get('username').toLowerCase();
+    const password = fd.get('password');
+    const found = Object.values(ACCOUNTS).find(acc => acc.username === username && acc.password === password);
+    if (found) { 
+      setAppUser(found); 
+      localStorage.setItem('pam_user', JSON.stringify(found)); 
+      setLoginError('');
+    } else { 
+      setLoginError('ID Petugas atau Password salah!'); 
+    }
+  };
+
+  const handleLogout = () => { 
+    localStorage.removeItem('pam_user'); 
+    setAppUser(null); 
+    setActiveTab('dashboard'); 
+  };
+
+  const startScanner = () => {
+    setIsScanning(true);
+    setTimeout(() => {
+      if (!window.Html5Qrcode) return;
+      try {
+        const html5QrCode = new window.Html5Qrcode("reader");
+        scannerRef.current = html5QrCode;
+        html5QrCode.start(
+          { facingMode: "environment" }, 
+          { fps: 10, qrbox: { width: 250, height: 250 } }, 
+          (text) => {
+            const found = pelanggan.find(p => p.kode.toLowerCase() === text.toLowerCase() || text.includes(p.kode));
+            if (found) { 
+              setSelectedPelangganId(found.id); 
+              setMeterLalu(found.meterAwal); 
+              stopScanner(); 
+            }
+          }
+        ).catch(() => setIsScanning(false));
+      } catch (e) {
+        setIsScanning(false);
+      }
+    }, 300);
+  };
+
+  const stopScanner = () => {
+    if (scannerRef.current && scannerRef.current.isScanning) {
+      scannerRef.current.stop().then(() => {
+        scannerRef.current.clear();
+        setIsScanning(false);
+      }).catch(() => setIsScanning(false));
+    } else {
+      setIsScanning(false);
+    }
+  };
+
+  const generateQRCode = (elementId, text) => {
+    setTimeout(() => {
+      const el = document.getElementById(elementId);
+      if (el && window.QRCode) {
+        el.innerHTML = "";
+        new window.QRCode(el, { 
+          text: text, 
+          width: 180, 
+          height: 180, 
+          colorDark: "#1e40af", 
+          colorLight: "#ffffff", 
+          correctLevel: window.QRCode.CorrectLevel.H 
+        });
+      }
+    }, 100);
+  };
+
+  const stats = useMemo(() => {
+    const lunas = tagihan.filter(t => t.lunas);
+    const monthlyData = {};
+    tagihan.forEach(t => {
+      const month = t.bulan;
+      if (!monthlyData[month]) monthlyData[month] = { revenue: 0, consumption: 0 };
+      if (t.lunas) monthlyData[month].revenue += t.total;
+      monthlyData[month].consumption += (t.meterAkhir - t.meterAwal);
+    });
+
+    const months = Object.keys(monthlyData).sort();
+    return {
+      pendapatan: lunas.reduce((a, b) => a + b.total, 0),
+      piutang: tagihan.filter(t => !t.lunas).reduce((a, b) => a + b.total, 0),
+      kubik: tagihan.reduce((a, b) => a + (b.meterAkhir - b.meterAwal), 0),
+      pelangganCount: pelanggan.length,
+      chartRevenue: {
+        labels: months,
+        datasets: [{ label: 'Pendapatan (Rp)', data: months.map(m => monthlyData[m].revenue), borderColor: '#2563eb', backgroundColor: 'rgba(37, 99, 235, 0.1)', fill: true, tension: 0.4 }]
+      },
+      chartConsumption: {
+        labels: months,
+        datasets: [{ label: 'Pemakaian (m³)', data: months.map(m => monthlyData[m].consumption), backgroundColor: '#0ea5e9', borderRadius: 6 }]
+      }
+    };
+  }, [tagihan, pelanggan]);
+
+  if (!appUser) {
+    return (
+      <div className="min-h-screen bg-blue-900 flex items-center justify-center p-6 relative overflow-hidden">
+        <div className="absolute inset-0 opacity-10 pointer-events-none">
+            <Droplets size={400} className="absolute -top-20 -left-20 text-white animate-pulse" />
+            <Droplets size={300} className="absolute -bottom-20 -right-20 text-white animate-pulse delay-700" />
+        </div>
+        <div className="bg-white w-full max-w-md p-10 rounded-[40px] shadow-2xl relative z-10">
+          <div className="flex flex-col items-center mb-10">
+            <div className="bg-blue-700 p-4 rounded-3xl text-white mb-4 shadow-xl">
+                <Building2 size={40} />
+            </div>
+            <h1 className="text-2xl font-black text-slate-800 tracking-tight uppercase text-center leading-tight">PAM PLOSO TIRTO</h1>
+            <p className="text-[10px] font-bold text-blue-600 uppercase tracking-widest mt-1">BUMDesa TUNAS MANDIRI</p>
+          </div>
+          <form onSubmit={handleLogin} className="space-y-5">
+            <div className="space-y-1">
+              <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">ID Petugas</label>
+              <input name="username" required className="w-full p-4 bg-slate-50 border-2 border-slate-100 rounded-2xl font-bold outline-none focus:border-blue-500 transition-all" placeholder="ID Petugas" />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Password</label>
+              <input name="password" type="password" required className="w-full p-4 bg-slate-50 border-2 border-slate-100 rounded-2xl font-bold outline-none focus:border-blue-500 transition-all" placeholder="••••••••" />
+            </div>
+            {loginError && <p className="text-rose-500 text-xs font-bold text-center bg-rose-50 p-3 rounded-xl">{loginError}</p>}
+            <button type="submit" className="w-full py-5 bg-blue-700 text-white rounded-2xl font-black text-xs uppercase shadow-xl hover:bg-blue-800 transition-all">Masuk ke Dashboard</button>
+          </form>
+          <div className="mt-12 text-center">
+             <p className="text-[9px] text-slate-300 font-bold uppercase tracking-[0.2em]">Design by HSN.Kontruksi</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 pb-32 md:pb-12 font-sans selection:bg-blue-100">
+      {/* Navigation */}
+      <nav className="fixed bottom-0 left-0 right-0 bg-white border-t md:border-b md:top-0 md:bottom-auto px-6 py-4 flex justify-around items-center z-50 md:justify-between shadow-2xl md:shadow-none">
+        <div className="hidden md:flex items-center gap-3">
+          <div className="bg-blue-700 p-2.5 rounded-2xl text-white shadow-lg shadow-blue-200"><Building2 size={24} /></div>
+          <div>
+            <h1 className="text-sm font-black tracking-tight uppercase leading-none">PAM PLOSO TIRTO</h1>
+            <p className="text-[9px] font-bold text-blue-600 uppercase mt-1">Sistem Penagihan Air Digital</p>
+          </div>
+        </div>
+        <div className="flex items-center gap-1 md:gap-4">
+          <button onClick={() => setActiveTab('dashboard')} className={`flex flex-col md:flex-row items-center gap-1 md:gap-2 px-4 py-2 rounded-2xl transition-all ${activeTab === 'dashboard' ? 'text-blue-700 bg-blue-50/50 font-black' : 'text-slate-400 font-bold hover:text-slate-600'}`}>
+            <LayoutDashboard size={18} /><span className="text-[10px] md:text-xs">Beranda</span>
+          </button>
+          <button onClick={() => setActiveTab('pelanggan')} className={`flex flex-col md:flex-row items-center gap-1 md:gap-2 px-4 py-2 rounded-2xl transition-all ${activeTab === 'pelanggan' ? 'text-blue-700 bg-blue-50/50 font-black' : 'text-slate-400 font-bold hover:text-slate-600'}`}>
+            <Users size={18} /><span className="text-[10px] md:text-xs">Data SR</span>
+          </button>
+          <button onClick={() => setActiveTab('registrasi')} className={`flex flex-col md:flex-row items-center gap-1 md:gap-2 px-4 py-2 rounded-2xl transition-all ${activeTab === 'registrasi' ? 'text-blue-700 bg-blue-50/50 font-black' : 'text-slate-400 font-bold hover:text-slate-600'}`}>
+            <UserPlus size={18} /><span className="text-[10px] md:text-xs">Registrasi</span>
+          </button>
+          <button onClick={() => setActiveTab('tagihan')} className={`flex flex-col md:flex-row items-center gap-1 md:gap-2 px-4 py-2 rounded-2xl transition-all ${activeTab === 'tagihan' ? 'text-blue-700 bg-blue-50/50 font-black' : 'text-slate-400 font-bold hover:text-slate-600'}`}>
+            <ClipboardList size={18} /><span className="text-[10px] md:text-xs">Tagihan</span>
+          </button>
+          {appUser.role === 'ADMIN' && (
+            <button onClick={() => setActiveTab('settings')} className={`flex flex-col md:flex-row items-center gap-1 md:gap-2 px-4 py-2 rounded-2xl transition-all ${activeTab === 'settings' ? 'text-blue-700 bg-blue-50/50 font-black' : 'text-slate-400 font-bold hover:text-slate-600'}`}>
+              <Settings2 size={18} /><span className="text-[10px] md:text-xs">Pengaturan</span>
+            </button>
+          )}
+        </div>
+        <div className="hidden md:flex items-center gap-4 border-l pl-4">
+            <div className="text-right leading-tight"><p className="text-xs font-black">{appUser.name}</p><p className="text-[9px] text-blue-600 font-bold uppercase">{appUser.username}</p></div>
+            <button onClick={handleLogout} className="p-2.5 bg-rose-50 text-rose-500 rounded-xl hover:bg-rose-500 hover:text-white transition-all"><LogOut size={18}/></button>
+        </div>
+      </nav>
+
+      <main className="max-w-6xl mx-auto p-6 md:mt-24">
+        {loading ? (
+          <div className="flex flex-col items-center justify-center h-96"><Droplets size={50} className="text-blue-500 animate-bounce mb-4" /><p className="font-bold text-slate-400">Menyinkronkan data...</p></div>
+        ) : (
+          <>
+            {activeTab === 'dashboard' && (
+              <div className="space-y-8 animate-in fade-in slide-in-from-top-4 duration-500">
+                <div className="bg-blue-600 p-8 rounded-[40px] text-white flex flex-col md:flex-row justify-between items-start md:items-center gap-6 relative overflow-hidden">
+                    <Droplets size={200} className="absolute -right-20 -top-20 opacity-20" />
+                    <div className="relative z-10">
+                        <p className="text-xs font-bold text-blue-200 uppercase tracking-widest mb-2">Halo, {appUser.name}</p>
+                        <h2 className="text-3xl font-black mb-1">Status Penagihan</h2>
+                        <p className="text-sm font-bold text-blue-100">Bulan Operasional: {new Date().toLocaleString('id-ID', { month: 'long', year: 'numeric' })}</p>
+                    </div>
+                    <div className="flex gap-2 relative z-10">
+                       <button onClick={() => { setModalType('catat_meter'); setIsModalOpen(true); }} className="bg-white text-blue-700 px-6 py-4 rounded-2xl font-black text-xs uppercase flex items-center gap-2 shadow-xl hover:bg-blue-50 transition-all"><Camera size={18}/> Catat Meter</button>
+                       <button onClick={handleLogout} className="md:hidden p-4 bg-blue-700 text-white rounded-2xl border border-white/20"><LogOut size={20}/></button>
+                    </div>
+                </div>
+
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4 md:gap-6">
+                  <div className="bg-white p-6 rounded-[32px] border border-slate-100 shadow-sm">
+                    <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1 flex items-center gap-2"><Wallet size={12} className="text-blue-500"/> Pendapatan</p>
+                    <h3 className="text-xl font-black text-slate-800">Rp {stats.pendapatan.toLocaleString()}</h3>
+                  </div>
+                  <div className="bg-white p-6 rounded-[32px] border border-slate-100 shadow-sm">
+                    <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1 flex items-center gap-2"><AlertCircle size={12} className="text-rose-500"/> Piutang</p>
+                    <h3 className="text-xl font-black text-rose-600">Rp {stats.piutang.toLocaleString()}</h3>
+                  </div>
+                  <div className="bg-white p-6 rounded-[32px] border border-slate-100 shadow-sm">
+                    <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1 flex items-center gap-2"><TrendingUp size={12} className="text-sky-500"/> Konsumsi</p>
+                    <h3 className="text-xl font-black text-blue-600">{stats.kubik} m³</h3>
+                  </div>
+                  <div className="bg-white p-6 rounded-[32px] border border-slate-100 shadow-sm">
+                    <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1 flex items-center gap-2"><Users size={12} className="text-emerald-500"/> Pelanggan</p>
+                    <h3 className="text-xl font-black text-emerald-600">{stats.pelangganCount} SR</h3>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                  <div className="bg-white p-8 rounded-[40px] border border-slate-100 shadow-sm h-[380px]">
+                    <h4 className="font-black text-slate-800 mb-6 flex items-center gap-2"><LineChart size={18} className="text-blue-600"/> Tren Pendapatan</h4>
+                    <div className="h-[250px]"><Line data={stats.chartRevenue} options={{ responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } }} /></div>
+                  </div>
+                  <div className="bg-white p-8 rounded-[40px] border border-slate-100 shadow-sm h-[380px]">
+                    <h4 className="font-black text-slate-800 mb-6 flex items-center gap-2"><BarChart3 size={18} className="text-sky-500"/> Volume Air Terpakai</h4>
+                    <div className="h-[250px]"><Bar data={stats.chartConsumption} options={{ responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }} /></div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'pelanggan' && (
+              <div className="bg-white rounded-[40px] border border-slate-100 shadow-sm overflow-hidden animate-in slide-in-from-bottom-6 duration-500">
+                <div className="p-6 md:p-8 border-b flex flex-col md:flex-row gap-4 justify-between items-center bg-slate-50/50">
+                   <div className="relative w-full md:w-96">
+                      <Search size={18} className="absolute left-5 top-1/2 -translate-y-1/2 text-slate-400" />
+                      <input placeholder="Cari Nama atau Kode SR..." className="w-full pl-12 pr-6 py-4 bg-white border border-slate-200 rounded-[24px] outline-none font-bold text-sm focus:border-blue-500 transition-all" onChange={e => setSearchQuery(e.target.value)} />
+                   </div>
+                   <button onClick={() => { setModalType('catat_meter'); setIsModalOpen(true); }} className="w-full md:w-auto px-8 py-4 bg-blue-700 text-white rounded-[24px] font-black text-xs flex items-center justify-center gap-3 shadow-xl hover:bg-blue-800 transition-all hover:scale-[1.02] active:scale-[0.98]"><Camera size={20}/> Scan QR SR</button>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left">
+                    <thead className="bg-slate-50 text-[10px] font-black uppercase text-slate-400 border-b">
+                      <tr>
+                        <th className="p-8">Pelanggan</th>
+                        <th>Kategori</th>
+                        <th className="text-right">Meter Akhir</th>
+                        <th className="p-8 text-center">Tindakan</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {pelanggan.filter(p => p.nama.toLowerCase().includes(searchQuery.toLowerCase()) || p.kode.toLowerCase().includes(searchQuery.toLowerCase())).map(p => (
+                        <tr key={p.id} className="hover:bg-blue-50/30 transition-colors group">
+                          <td className="p-8">
+                            <div className="flex items-center gap-4">
+                                <div className="w-12 h-12 bg-slate-100 rounded-2xl flex items-center justify-center text-slate-400 font-black group-hover:bg-blue-100 group-hover:text-blue-600 transition-colors">{p.nama.charAt(0)}</div>
+                                <div><p className="font-black text-sm text-slate-800">{p.nama}</p><p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">{p.kode}</p></div>
+                            </div>
+                          </td>
+                          <td><span className="text-[9px] font-black border border-slate-200 px-3 py-1.5 rounded-full uppercase bg-white text-slate-600">{p.kategori}</span></td>
+                          <td className="text-right font-black text-sm text-slate-700">{p.meterAwal} m³</td>
+                          <td className="p-8">
+                            <div className="flex justify-center gap-2">
+                               <button onClick={() => { setSelectedPelangganId(p.id); setModalType('qr_viewer'); setIsModalOpen(true); }} className="p-3 text-blue-600 bg-blue-50 rounded-2xl hover:bg-blue-600 hover:text-white transition-all"><QrCode size={18}/></button>
+                               <button onClick={() => { setSelectedPelangganId(p.id); setMeterLalu(p.meterAwal); setModalType('catat_meter'); setIsModalOpen(true); }} className="p-3 text-emerald-600 bg-emerald-50 rounded-2xl hover:bg-emerald-600 hover:text-white transition-all"><Camera size={18}/></button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'registrasi' && (
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+                <div className="lg:col-span-1 bg-white p-10 rounded-[40px] border border-slate-100 shadow-sm">
+                   <div className="bg-blue-50 p-3 rounded-2xl w-fit text-blue-600 mb-6"><UserPlus size={24}/></div>
+                   <h3 className="font-black text-slate-800 text-xl mb-2">Daftar SR Baru</h3>
+                   <p className="text-xs text-slate-400 font-bold mb-8 uppercase tracking-widest">Input Data Pelanggan Baru</p>
+                   <form onSubmit={async (e) => {
+                     e.preventDefault();
+                     const fd = new FormData(e.target);
+                     const pData = {
+                       nama: fd.get('nama'), kode: fd.get('kode').toUpperCase(), alamat: fd.get('alamat'), 
+                       kategori: fd.get('kategori'), meterAwal: Number(fd.get('meterAwal')), createdAt: new Date().toISOString()
+                     };
+                     const docRef = await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'pelanggan'), pData);
+                     setSelectedPelangganId(docRef.id);
+                     e.target.reset();
+                   }} className="space-y-4">
+                      <div className="space-y-1"><label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">ID Sambungan Rumah</label><input name="kode" required placeholder="Contoh: SR-101" className="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl font-bold outline-none focus:border-blue-500 transition-all" /></div>
+                      <div className="space-y-1"><label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Nama Lengkap</label><input name="nama" required placeholder="Nama Pelanggan" className="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl font-bold outline-none focus:border-blue-500 transition-all" /></div>
+                      <div className="space-y-1"><label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Alamat / Dusun</label><input name="alamat" required placeholder="Dusun / RT / RW" className="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl font-bold outline-none focus:border-blue-500 transition-all" /></div>
+                      <div className="grid grid-cols-2 gap-4">
+                        <div className="space-y-1"><label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Kategori</label><select name="kategori" className="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl font-bold outline-none appearance-none cursor-pointer">{tarifLevels.map(t => <option key={t.id} value={t.label}>{t.label}</option>)}</select></div>
+                        <div className="space-y-1"><label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Meter Awal</label><input name="meterAwal" type="number" defaultValue="0" className="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl font-bold outline-none focus:border-blue-500 transition-all" /></div>
+                      </div>
+                      <button type="submit" className="w-full py-5 bg-blue-700 text-white rounded-2xl font-black text-xs uppercase shadow-xl hover:bg-blue-800 transition-all mt-6">Simpan Data SR</button>
+                   </form>
+                </div>
+                <div className="lg:col-span-2 bg-slate-100 rounded-[40px] border-4 border-dashed border-slate-200 flex flex-col items-center justify-center p-12 text-center">
+                   {selectedPelangganId ? (
+                       <div className="bg-white p-12 rounded-[48px] shadow-2xl animate-in zoom-in-90 duration-300 max-w-sm w-full border border-blue-50">
+                          <div className="w-20 h-20 bg-emerald-50 text-emerald-600 rounded-full flex items-center justify-center mx-auto mb-6"><CheckCircle2 size={48}/></div>
+                          <h3 className="text-2xl font-black text-slate-800 mb-2">Berhasil Terdaftar</h3>
+                          <p className="text-sm font-bold text-slate-400 mb-8">Pelanggan baru telah ditambahkan ke sistem.</p>
+                          <div className="flex flex-col gap-3">
+                              <button onClick={() => { setModalType('qr_viewer'); setIsModalOpen(true); }} className="w-full py-4 bg-blue-700 text-white rounded-2xl font-black text-xs uppercase shadow-lg shadow-blue-100">Cetak QR Code</button>
+                              <button onClick={() => setSelectedPelangganId('')} className="w-full py-4 bg-slate-100 text-slate-600 rounded-2xl font-black text-xs uppercase">Daftar Lagi</button>
+                          </div>
+                       </div>
+                   ) : (
+                       <div className="space-y-4">
+                           <div className="bg-white p-6 rounded-3xl inline-block text-slate-200 shadow-sm mb-4"><UserPlus size={48}/></div>
+                           <p className="font-black text-slate-400 uppercase text-xs tracking-[0.2em]">Siap Untuk Pendaftaran Baru</p>
+                       </div>
+                   )}
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'tagihan' && (
+                <div className="space-y-4 animate-in fade-in duration-500">
+                  <div className="bg-white p-8 rounded-[40px] border border-slate-100 shadow-sm flex flex-col md:flex-row justify-between items-center gap-6">
+                      <div className="flex items-center gap-4">
+                          <div className="p-4 bg-blue-50 text-blue-600 rounded-3xl"><ClipboardList size={32}/></div>
+                          <div>
+                              <h3 className="text-xl font-black text-slate-800">Daftar Tagihan</h3>
+                              <p className="text-xs font-bold text-slate-400 uppercase tracking-widest">Manajemen Pembayaran Air</p>
+                          </div>
+                      </div>
+                      <div className="flex gap-4 w-full md:w-auto">
+                           <div className="relative flex-1 md:w-64">
+                              <Search size={16} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
+                              <input placeholder="Cari tagihan..." className="w-full pl-10 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-2xl text-sm font-bold outline-none" onChange={e => setSearchQuery(e.target.value)} />
+                           </div>
+                      </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3">
+                    {tagihan.length > 0 ? (
+                      tagihan
+                        .filter(t => t.namaPelanggan.toLowerCase().includes(searchQuery.toLowerCase()) || t.kodePelanggan.toLowerCase().includes(searchQuery.toLowerCase()))
+                        .sort((a,b) => new Date(b.tanggalTagihan) - new Date(a.tanggalTagihan))
+                        .map(t => (
+                        <div key={t.id} className="bg-white p-6 rounded-[32px] border border-slate-100 shadow-sm flex flex-col md:flex-row justify-between items-center gap-4 hover:border-blue-200 transition-all group">
+                          <div className="flex items-center gap-4 w-full md:w-auto">
+                              <div className={`w-14 h-14 rounded-2xl flex items-center justify-center transition-colors ${t.lunas ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600'}`}>
+                                 {t.lunas ? <CheckCircle2 size={24}/> : <Droplets size={24}/>}
+                              </div>
+                              <div>
+                                  <div className="flex items-center gap-2">
+                                      <h5 className="font-black text-slate-800">{t.namaPelanggan}</h5>
+                                      <span className="text-[9px] font-black bg-slate-100 text-slate-500 px-2 py-0.5 rounded uppercase">{t.kodePelanggan}</span>
+                                  </div>
+                                  <div className="flex items-center gap-3 text-[10px] font-bold text-slate-400 uppercase mt-1">
+                                      <span className="flex items-center gap-1"><Calendar size={10}/> {t.bulan}</span>
+                                      <span className="w-1 h-1 bg-slate-300 rounded-full"></span>
+                                      <span>{t.pemakaian} m³</span>
+                                      <span className="w-1 h-1 bg-slate-300 rounded-full"></span>
+                                      <span className="text-blue-600 font-black">Rp {t.total.toLocaleString()}</span>
+                                  </div>
+                              </div>
+                          </div>
+                          <div className="flex gap-2 w-full md:w-auto">
+                              {t.lunas ? (
+                                  <div className="flex-1 md:flex-none text-center px-6 py-3 bg-emerald-50 text-emerald-600 rounded-2xl text-[10px] font-black uppercase tracking-widest flex items-center justify-center gap-2"><CheckCircle2 size={16}/> Lunas</div>
+                              ) : (
+                                  <button onClick={async () => await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'tagihan', t.id), { lunas: true, tanggalBayar: new Date().toISOString() })} className="flex-1 md:flex-none px-10 py-3.5 bg-blue-700 text-white rounded-2xl text-[10px] font-black uppercase shadow-lg shadow-blue-100 hover:bg-blue-800 transition-all">Bayar Sekarang</button>
+                              )}
+                              <button className="p-3.5 bg-slate-50 text-slate-400 rounded-2xl hover:bg-slate-100 transition-all"><Printer size={18}/></button>
+                          </div>
+                        </div>
+                      ))
+                    ) : (
+                      <div className="bg-white p-20 rounded-[40px] text-center border-2 border-dashed border-slate-100">
+                         <div className="bg-slate-50 p-4 rounded-3xl inline-block text-slate-300 mb-4"><ClipboardList size={40}/></div>
+                         <p className="font-black text-slate-400 uppercase text-xs tracking-widest">Belum ada tagihan yang diterbitkan</p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+            )}
+
+            {activeTab === 'settings' && (
+               <div className="grid grid-cols-1 md:grid-cols-3 gap-8 animate-in slide-in-from-bottom-6 duration-500">
+                  {tarifLevels.map(tarif => (
+                      <div key={tarif.id} className="bg-white p-8 rounded-[40px] border border-slate-100 shadow-sm hover:shadow-xl hover:-translate-y-1 transition-all">
+                        <div className="bg-blue-50 p-3 rounded-2xl w-fit text-blue-600 mb-6"><Settings2 size={24}/></div>
+                        <h4 className="font-black text-slate-800 text-lg mb-6">{tarif.label}</h4>
+                        <div className="space-y-5">
+                            <div className="space-y-1">
+                                <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Beban Tetap (Rp)</label>
+                                <div className="relative">
+                                    <span className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-xs">Rp</span>
+                                    <input type="number" defaultValue={tarif.base} onBlur={async (e) => await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'settings', tarif.id), { base: Number(e.target.value) })} className="w-full p-4 pl-12 bg-slate-50 border border-slate-200 rounded-2xl font-black outline-none focus:border-blue-500" />
+                                </div>
+                            </div>
+                            <div className="space-y-1">
+                                <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Harga per Kubik (Rp)</label>
+                                <div className="relative">
+                                    <span className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-xs">Rp</span>
+                                    <input type="number" defaultValue={tarif.perKubik} onBlur={async (e) => await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'settings', tarif.id), { perKubik: Number(e.target.value) })} className="w-full p-4 pl-12 bg-slate-50 border border-slate-200 rounded-2xl font-black outline-none focus:border-blue-500" />
+                                </div>
+                            </div>
+                        </div>
+                      </div>
+                  ))}
+               </div>
+            )}
+          </>
+        )}
+
+        <footer className="mt-20 pb-12 text-center">
+            <div className="inline-flex items-center gap-2 px-6 py-3 bg-white border border-slate-100 rounded-2xl shadow-sm opacity-60 hover:opacity-100 transition-opacity">
+                <HardHat size={14} className="text-slate-400" />
+                <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Sistem Rancang Bangun Digital HSN</p>
+            </div>
+            <p className="text-[9px] font-bold text-slate-300 uppercase mt-4 tracking-widest">© 2026 PAM PLOSO TIRTO • BUMDesa Tunas Mandiri</p>
+        </footer>
+      </main>
+
+      {/* Modals */}
+      {isModalOpen && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
+           <div className="bg-white w-full max-w-md rounded-[48px] shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200 border border-white">
+              <div className="px-10 py-8 border-b flex justify-between items-center bg-slate-50/30">
+                 <div>
+                     <h3 className="font-black text-slate-800 uppercase text-xs tracking-widest">{modalType.replace('_', ' ')}</h3>
+                     <p className="text-[10px] font-bold text-blue-600 uppercase mt-1">Modul Operasional</p>
+                 </div>
+                 <button onClick={() => { stopScanner(); setIsModalOpen(false); }} className="w-12 h-12 rounded-2xl bg-white border border-slate-100 text-slate-400 flex items-center justify-center shadow-sm hover:bg-rose-50 hover:text-rose-500 transition-all"><X size={20}/></button>
+              </div>
+              <div className="p-10">
+                 {modalType === 'catat_meter' && (
+                    <div className="space-y-6">
+                       {!selectedPelangganId ? (
+                         <>
+                           {!isScanning ? (
+                             <button onClick={startScanner} className="w-full py-16 border-4 border-dashed border-blue-100 bg-blue-50/20 text-blue-600 rounded-[40px] font-black flex flex-col items-center justify-center gap-4 group hover:bg-blue-50 transition-all">
+                                <div className="p-4 bg-white rounded-3xl shadow-xl shadow-blue-100 group-hover:scale-110 transition-transform"><Camera size={40}/></div>
+                                <span className="text-xs uppercase tracking-[0.2em] mt-2">Buka Kamera Scan QR</span>
+                             </button>
+                           ) : (
+                             <div className="relative aspect-square bg-slate-900 rounded-[40px] overflow-hidden border-8 border-white shadow-2xl">
+                               <div id="reader" className="w-full h-full"></div>
+                               <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+                                   <div className="w-64 h-64 border-2 border-blue-500/50 rounded-3xl relative">
+                                      <div className="absolute top-0 left-0 w-8 h-8 border-t-4 border-l-4 border-blue-500 rounded-tl-xl"></div>
+                                      <div className="absolute top-0 right-0 w-8 h-8 border-t-4 border-r-4 border-blue-500 rounded-tr-xl"></div>
+                                      <div className="absolute bottom-0 left-0 w-8 h-8 border-b-4 border-l-4 border-blue-500 rounded-bl-xl"></div>
+                                      <div className="absolute bottom-0 right-0 w-8 h-8 border-b-4 border-r-4 border-blue-500 rounded-br-xl"></div>
+                                   </div>
+                               </div>
+                             </div>
+                           )}
+                           <div className="relative">
+                               <div className="absolute inset-0 flex items-center"><div className="w-full border-t border-slate-100"></div></div>
+                               <div className="relative flex justify-center text-[10px] font-black uppercase text-slate-300"><span className="bg-white px-4">Atau Cari Manual</span></div>
+                           </div>
+                           <select 
+                            onChange={(e) => {
+                                const p = pelanggan.find(i => i.id === e.target.value);
+                                if (p) { setSelectedPelangganId(p.id); setMeterLalu(p.meterAwal); }
+                            }}
+                            className="w-full p-5 bg-slate-50 border border-slate-200 rounded-2xl font-bold text-sm outline-none appearance-none"
+                           >
+                              <option value="">Pilih Nama Pelanggan...</option>
+                              {pelanggan.map(p => <option key={p.id} value={p.id}>{p.nama} ({p.kode})</option>)}
+                           </select>
+                         </>
+                       ) : (
+                         <div className="space-y-6 animate-in slide-in-from-right-4 duration-300">
+                            <div className="bg-blue-50 p-6 rounded-3xl flex items-center gap-4">
+                                <div className="w-12 h-12 bg-white rounded-2xl flex items-center justify-center font-black text-blue-600 shadow-sm">{pelanggan.find(i => i.id === selectedPelangganId)?.nama.charAt(0)}</div>
+                                <div>
+                                    <h4 className="font-black text-slate-800">{pelanggan.find(i => i.id === selectedPelangganId)?.nama}</h4>
+                                    <p className="text-[10px] font-bold text-blue-600 uppercase tracking-widest">{pelanggan.find(i => i.id === selectedPelangganId)?.kode}</p>
+                                </div>
+                            </div>
+                            <form onSubmit={async (e) => {
+                              e.preventDefault();
+                              const fd = new FormData(e.target);
+                              const p = pelanggan.find(i => i.id === selectedPelangganId);
+                              const mAkhir = Number(fd.get('meterAkhir'));
+                              const volume = Math.max(0, mAkhir - meterLalu);
+                              const tarif = tarifLevels.find(t => t.label === p.kategori) || tarifLevels[0];
+                              const total = (volume * tarif.perKubik) + tarif.base;
+
+                              try {
+                                await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'tagihan'), {
+                                  pelangganId: p.id,
+                                  namaPelanggan: p.nama,
+                                  kodePelanggan: p.kode,
+                                  bulan: new Date().toLocaleString('id-ID', { month: 'long', year: 'numeric' }),
+                                  meterAwal: meterLalu,
+                                  meterAkhir: mAkhir,
+                                  pemakaian: volume,
+                                  total: total,
+                                  lunas: false,
+                                  petugas: appUser.name,
+                                  tanggalTagihan: new Date().toISOString()
+                                });
+                                await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'pelanggan', p.id), { meterAwal: mAkhir });
+                                setIsModalOpen(false);
+                                setSelectedPelangganId('');
+                              } catch (err) {
+                                console.error(err);
+                              }
+                            }} className="space-y-5">
+                                <div className="grid grid-cols-2 gap-4">
+                                    <div className="space-y-1"><label className="text-[10px] font-black text-slate-400 uppercase">Meter Lalu</label><div className="p-4 bg-slate-100 rounded-2xl font-black text-slate-500">{meterLalu} m³</div></div>
+                                    <div className="space-y-1"><label className="text-[10px] font-black text-slate-400 uppercase">Meter Kini</label><input name="meterAkhir" autoFocus required type="number" step="0.01" min={meterLalu} className="w-full p-4 bg-white border-2 border-blue-200 rounded-2xl font-black outline-none focus:border-blue-600 transition-all" /></div>
+                                </div>
+                                <button type="submit" className="w-full py-5 bg-blue-700 text-white rounded-2xl font-black text-xs uppercase shadow-xl hover:bg-blue-800 active:scale-95 transition-all">Terbitkan Tagihan</button>
+                                <button type="button" onClick={() => setSelectedPelangganId('')} className="w-full py-4 text-slate-400 text-[10px] font-black uppercase tracking-widest">Batal</button>
+                            </form>
+                         </div>
+                       )}
+                    </div>
+                 )}
+
+                 {modalType === 'qr_viewer' && (
+                    <div className="flex flex-col items-center">
+                       <div className="bg-white p-8 rounded-[40px] shadow-2xl border-4 border-slate-50 relative overflow-hidden group">
+                           <div className="absolute inset-0 bg-blue-700 opacity-0 group-hover:opacity-5 transition-opacity pointer-events-none"></div>
+                           <div id="qrcode-box" className="relative z-10" ref={(el) => { if(el && selectedPelangganId) generateQRCode('qrcode-box', pelanggan.find(i => i.id === selectedPelangganId)?.kode); }}></div>
+                       </div>
+                       <div className="mt-8 text-center space-y-2">
+                           <h4 className="text-xl font-black text-slate-800 uppercase tracking-tight">{pelanggan.find(i => i.id === selectedPelangganId)?.nama}</h4>
+                           <p className="text-xs font-black text-blue-600 bg-blue-50 px-4 py-2 rounded-xl inline-block">{pelanggan.find(i => i.id === selectedPelangganId)?.kode}</p>
+                       </div>
+                       <div className="mt-10 grid grid-cols-2 gap-4 w-full">
+                           <button onClick={() => window.print()} className="py-4 bg-slate-900 text-white rounded-2xl font-black text-xs uppercase flex items-center justify-center gap-2 shadow-xl"><Printer size={16}/> Cetak QR</button>
+                           <button onClick={() => setIsModalOpen(false)} className="py-4 bg-slate-100 text-slate-600 rounded-2xl font-black text-xs uppercase">Selesai</button>
+                       </div>
+                    </div>
+                 )}
+              </div>
+           </div>
+        </div>
+      )}
+    </div>
+  );
+}
